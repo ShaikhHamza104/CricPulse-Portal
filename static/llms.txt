@@ -1,6 +1,6 @@
 # CricPulse IPL Analytics API
 
-> High-performance columnar cricket analytics platform powered by FastAPI and DuckDB across 16+ seasons of IPL history (2008-2024).
+> High-performance columnar cricket analytics platform powered by FastAPI and DuckDB across 19 seasons of IPL history (2008-2026).
 
 ## System Architecture
 - Analytics Engine: https://cricpulse-engine.onrender.com
@@ -18,29 +18,34 @@ Every request to analytical routes (/api/v1/*) must include your secret API key:
 `GET /api/v1/analytics/head-to-head?team1=CSK&team2=RCB`
 - Query Params: `team1` (string, required), `team2` (string, required)
 - Supports franchise aliases: CSK, MI, RCB, KKR, SRH, DC, RR, PBKS, GT, LSG
-- Response: { "team1": "...", "team2": "...", "total_matches": 35, "team1_wins": 21, "team2_wins": 14, "win_percentage_team1": 60.0, "win_percentage_team2": 40.0 }
+- Response: { "team1": "chennai super kings", "team2": "royal challengers bengaluru", "total_matches": 35, "team1_wins": 21, "team2_wins": 14, "ties_or_no_result": 0, "win_percentage_team1": 60.0, "win_percentage_team2": 40.0 }
 
-### 2. Orange Cap (Top Run-Scorers)
+### 2. Toss Impact
+`GET /api/v1/analytics/toss-impact`
+- Returns historical match outcomes split by toss decision (`bat` vs `field`).
+
+### 3. Orange Cap (Top Run-Scorers)
 `GET /api/v1/analytics/orange-cap?season=2024&limit=10`
 - Query Params: `season` (int, optional, e.g. 2024), `limit` (int, default 10)
 - Excludes super overs and wide deliveries from balls faced.
 
-### 3. Purple Cap (Top Wicket-Takers)
+### 4. Purple Cap (Top Wicket-Takers)
 `GET /api/v1/analytics/purple-cap?season=2024&limit=10`
 - Query Params: `season` (int, optional, e.g. 2024), `limit` (int, default 10)
 - Credits only bowler-attributed dismissals; displays overs in official decimal format.
 
-### 4. Stadium Par Score
+### 5. Stadium Par Score
 `GET /api/v1/analytics/venue?venue=Wankhede`
 - Query Params: `venue` (string, required)
 - Calculated strictly on completed innings (>= 19 overs or 10 wickets).
 
-### 5. Player Career Profile & Search
+### 6. Player Career Profile & Search
 `GET /api/v1/players?search=Kohli`
 `GET /api/v1/players/{player_id}`
 
-### 6. Matches
-`GET /api/v1/matches?season=2024&limit=20`
+### 7. Matches
+`GET /api/v1/matches?season=2024&team=CSK&venue=Wankhede&city=Mumbai&limit=20`
+`GET /api/v1/matches/{match_id}`
 `GET /api/v1/matches/seasons`
 
 ## Code Example (cURL)

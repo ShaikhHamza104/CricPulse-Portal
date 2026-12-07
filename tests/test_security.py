@@ -76,8 +76,16 @@ def test_ssrf_protection_allows_valid_api_routes(mock_get, client):
     mock_get.return_value = mock_resp
 
     proxy_url = reverse("analytics:proxy")
-    resp = client.get(proxy_url, {"endpoint": "/api/v1/analytics/head-to-head?team1=CSK&team2=RCB"})
-    assert resp.status_code == 200
+    for valid_route in (
+        "/api/v1/analytics/head-to-head?team1=CSK&team2=RCB",
+        "/api/v1/analytics/toss-impact",
+    ):
+        resp = client.get(proxy_url, {"endpoint": valid_route})
+        assert resp.status_code == 200
+
+    # Unimplemented route must stay blocked
+    blocked = client.get(proxy_url, {"endpoint": "/api/v1/analytics/team-records"})
+    assert blocked.status_code == 403
 
 
 def test_open_redirect_protection_in_login(client, django_user_model):
@@ -359,3 +367,52 @@ def test_render_yaml_allowed_hosts_tightened():
     assert "cricpulse-portal.onrender.com" in content
     # Wildcard .onrender.com must not be present in ALLOWED_HOSTS
     assert 'value: ".onrender.com' not in content
+
+
+def test_proxy_rejects_control_chars_backslash_fragments_and_post(client):
+    proxy_url = reverse("analytics:proxy")
+    assert client.post(proxy_url, {"endpoint": "/health"}).status_code == 405
+
+    for malicious in (
+        "/health\r\nX-Injected: true",
+        "/health\\..\\secret",
+        "/health#fragment",
+        "/api/v1/players/" + ("a" * 520),
+    ):
+        resp = client.get(proxy_url, {"endpoint": malicious})
+        assert resp.status_code == 400
+
+    bad_key_resp = client.get(
+        proxy_url,
+        {"endpoint": "/health"},
+        HTTP_X_API_KEY="cric_live_abc\r\nInjected: 1",
+    )
+    assert bad_key_resp.status_code == 400
+
+
+def test_internal_verify_and_dashboard_enforce_no_store_and_method_safety(client, django_user_model):
+    verify_url = reverse("portal:internal_verify_key")
+    assert client.post(verify_url, {"key": "cric_live_abc"}).status_code == 405
+
+    long_key_resp = client.get(
+        verify_url,
+        {"key": "a" * 200},
+        HTTP_X_INTERNAL_SECRET="cricpulse-internal-secret-2026",
+    )
+    assert long_key_resp.status_code == 400
+    assert "no-store" in long_key_resp.headers.get("Cache-Control", "")
+
+    user = django_user_model.objects.create_user(username="cache_user", password="Password123!")
+    client.force_login(user)
+    dash_resp = client.get(reverse("portal:dashboard"))
+    assert dash_resp.status_code == 200
+    assert "no-store" in dash_resp.headers.get("Cache-Control", "")
+
+
+def test_cookie_and_referrer_security_settings():
+    from django.conf import settings
+    assert settings.SESSION_COOKIE_HTTPONLY is True
+    assert settings.CSRF_COOKIE_HTTPONLY is True
+    assert settings.SESSION_COOKIE_SAMESITE == "Lax"
+    assert settings.CSRF_COOKIE_SAMESITE == "Lax"
+    assert settings.SECURE_REFERRER_POLICY == "strict-origin-when-cross-origin"

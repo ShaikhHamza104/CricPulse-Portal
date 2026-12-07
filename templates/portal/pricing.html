@@ -85,7 +85,7 @@
           </li>
           <li class="flex items-start space-x-2">
             <svg class="w-4 h-4 text-emerald-600 flex-shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"></path></svg>
-            <span>Full historical IPL dataset (2008–2024)</span>
+            <span>Full historical IPL dataset (2008–2026)</span>
           </li>
           <li class="flex items-start space-x-2">
             <svg class="w-4 h-4 text-emerald-600 flex-shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"></path></svg>
@@ -289,8 +289,8 @@
           </tr>
           <tr>
             <td class="py-3 px-6 font-medium text-slate-800">Active API Key Limit</td>
-            <td class="py-3 px-6 text-center">1 active key</td>
-            <td class="py-3 px-6 text-center bg-emerald-50/30">5 active keys</td>
+            <td class="py-3 px-6 text-center">Up to 5 active keys</td>
+            <td class="py-3 px-6 text-center bg-emerald-50/30">Up to 5 active keys</td>
             <td class="py-3 px-6 text-center">Unlimited</td>
           </tr>
 
@@ -300,9 +300,9 @@
           </tr>
           <tr>
             <td class="py-3 px-6 font-medium text-slate-800">Historical Season Coverage</td>
-            <td class="py-3 px-6 text-center">All (2008–2024)</td>
-            <td class="py-3 px-6 text-center bg-emerald-50/30">All (2008–2024)</td>
-            <td class="py-3 px-6 text-center">All (2008–2024)</td>
+            <td class="py-3 px-6 text-center">All (2008–2026)</td>
+            <td class="py-3 px-6 text-center bg-emerald-50/30">All (2008–2026)</td>
+            <td class="py-3 px-6 text-center">All (2008–2026)</td>
           </tr>
           <tr>
             <td class="py-3 px-6 font-medium text-slate-800">Head-to-Head Rivalries &amp; Aliases</td>
@@ -395,7 +395,9 @@
       We believe software tools should be accessible to students, open-source developers, and technical recruiters evaluating our platform. Tell us about your use case to activate complimentary Pro tier throughput.
     </p>
 
-    <form onsubmit="handleGrantSubmit(event)" class="space-y-4 text-xs">
+    <form id="grant-request-form" onsubmit="handleGrantSubmit(event)" class="space-y-4 text-xs">
+      {% csrf_token %}
+      <div id="grant-feedback" class="hidden p-3 rounded-lg border text-xs font-medium"></div>
       <div>
         <label class="block font-semibold text-slate-700 uppercase tracking-wider mb-1">Your Name / Title</label>
         <input type="text" id="grant-name" required placeholder="e.g. Mohd Hamza / Engineering Recruiter" class="w-full px-3.5 py-2 rounded-lg border border-slate-300 focus:ring-2 focus:ring-emerald-500 outline-none text-slate-800">
@@ -506,14 +508,41 @@
     if (modal) modal.classList.add("hidden");
   }
 
-  function handleGrantSubmit(e) {
+  async function handleGrantSubmit(e) {
     e.preventDefault();
-    const name = document.getElementById("grant-name").value;
-    const email = document.getElementById("grant-email").value;
+    const form = e.target;
+    const name = document.getElementById("grant-name").value.trim();
+    const email = document.getElementById("grant-email").value.trim();
     const role = document.getElementById("grant-role").value;
+    const feedback = document.getElementById("grant-feedback");
+    const csrfInput = form.querySelector("input[name='csrfmiddlewaretoken']");
 
-    closeGrantModal();
-    alert(`Thank you, ${name}! Your grant request for ${role} has been received. Our team will review and email your complimentary Pro credential to ${email} within 24 hours.`);
+    const body = new URLSearchParams({ name, email, role });
+    try {
+      const resp = await fetch("{% url 'portal:request_grant' %}", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded",
+          "X-CSRFToken": csrfInput ? csrfInput.value : "",
+        },
+        body: body.toString(),
+      });
+      const json = await resp.json();
+      if (resp.ok && json.ok) {
+        closeGrantModal();
+        form.reset();
+        if (feedback) feedback.classList.add("hidden");
+        alert(json.message);
+      } else if (feedback) {
+        feedback.textContent = json.error || "Could not submit grant request.";
+        feedback.className = "p-3 rounded-lg border text-xs font-medium bg-rose-50 text-rose-700 border-rose-200";
+      }
+    } catch (err) {
+      if (feedback) {
+        feedback.textContent = "Network error submitting request. Please try again.";
+        feedback.className = "p-3 rounded-lg border text-xs font-medium bg-rose-50 text-rose-700 border-rose-200";
+      }
+    }
   }
 </script>
 {% endblock %}

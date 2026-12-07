@@ -92,6 +92,25 @@ class TestAuthenticationFlows:
         assert user.first_name == "UpdatedName"
         assert user.email == "new@ipl.com"
 
+    def test_profile_update_rejects_duplicate_email_from_other_user(self, client):
+        User.objects.create_user(
+            username="existing_owner", email="taken@ipl.com", password="Password123!"
+        )
+        user = User.objects.create_user(
+            username="updater", email="updater@ipl.com", password="Password123!"
+        )
+        client.force_login(user)
+
+        resp = client.post(
+            reverse("accounts:profile"),
+            {"first_name": "Test", "last_name": "User", "email": "TAKEN@ipl.com"},
+            follow=True,
+        )
+        assert resp.status_code == 200
+        assert "An account with this email address already exists." in resp.content.decode()
+        user.refresh_from_db()
+        assert user.email == "updater@ipl.com"
+
     def test_login_brute_force_throttling_by_ip(self, client):
         from django.core.cache import cache
         cache.clear()
@@ -246,3 +265,20 @@ class TestAuthenticationFlows:
         assert admin_user.is_superuser is True
         assert admin_user.is_staff is True
         assert admin_user.check_password("root@123") is True
+
+    def test_ensure_superuser_skips_when_debug_false_and_no_password(self, monkeypatch, settings):
+        from django.core.management import call_command
+
+        settings.DEBUG = False
+        monkeypatch.delenv("DJANGO_SUPERUSER_PASSWORD", raising=False)
+        monkeypatch.setenv("DJANGO_SUPERUSER_USERNAME", "prod_missing_pw_admin")
+        monkeypatch.setenv("DJANGO_SUPERUSER_EMAIL", "prod_missing_pw@cricpulse.io")
+
+        call_command("ensure_superuser")
+        assert not User.objects.filter(username="prod_missing_pw_admin").exists()
+
+        monkeypatch.setenv("DJANGO_SUPERUSER_PASSWORD", "StrongProdPass!999")
+        call_command("ensure_superuser")
+        prod_admin = User.objects.get(username="prod_missing_pw_admin")
+        assert prod_admin.is_superuser is True
+        assert prod_admin.check_password("StrongProdPass!999") is True

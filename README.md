@@ -6,7 +6,7 @@
 
 [![Python](https://img.shields.io/badge/Python-3.11+-blue.svg?logo=python&logoColor=white)](https://python.org)
 [![Django](https://img.shields.io/badge/Django-5.2+-092e20.svg?logo=django&logoColor=white)](https://djangoproject.com)
-[![Tests](https://img.shields.io/badge/Tests-15%20Passed-brightgreen.svg?logo=pytest&logoColor=white)](tests/)
+[![Tests](https://img.shields.io/badge/Tests-61%20Passed-brightgreen.svg?logo=pytest&logoColor=white)](tests/)
 [![Tailwind CSS](https://img.shields.io/badge/Tailwind-CDN-38bdf8.svg?logo=tailwindcss&logoColor=white)](https://tailwindcss.com)
 [![Package Manager](https://img.shields.io/badge/uv-Fast%20Packaging-DE5FE9.svg)](https://github.com/astral-sh/uv)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
@@ -55,7 +55,7 @@ CricPulse implements the industry-standard **Separation of Concerns (Control Pla
 
 ### 2. 🔑 Cryptographic API Key Management
 * **Instant Provisioning:** An initial 24-byte hex token (`cric_live_...`) is generated automatically via Django signals when a developer signs up.
-* **Masked Security:** Keys are displayed safely in tables as `cric_live_••••••••••••3a7b` with one-click **Reveal** and **Copy to Clipboard**.
+* **Masked Security:** Keys are hashed with SHA-256 at rest and displayed safely in tables as `cric_live_••••••••••••••••3a7b`, with a one-time plaintext display banner + **Copy Full Key** button immediately upon generation.
 * **Lifecycle Management:** Developers can generate multiple scoped keys (e.g., *Production*, *Staging*, *Mobile App*) and permanently revoke keys with immediate invalidation.
 
 ### 3. ⚡ Operations Admin Console (`/admin`)
@@ -65,7 +65,7 @@ CricPulse implements the industry-standard **Separation of Concerns (Control Pla
 
 ### 4. 🏏 Interactive Cricket Showcase Hub
 * **Rivalry Arena:** Select any two IPL franchises (e.g., `CSK` vs. `MI` or `RCB` vs. `KKR`) to see historical win percentages, head-to-head records, and clash counts.
-* **Cap Leaderboards:** Season selector (2008–2024) rendering Orange Cap (top run-scorers) and Purple Cap (top wicket-takers) with domain rule compliance.
+* **Cap Leaderboards:** Season selector (2008–2026) rendering Orange Cap (top run-scorers) and Purple Cap (top wicket-takers) with domain rule compliance.
 * **Player Career Scout:** Real-time search for cricketers (Kohli, Bumrah, Dhoni) with career batting strike rates and bowling economies.
 
 ### 5. 🛠️ Live Developer Playground
@@ -73,7 +73,7 @@ CricPulse implements the industry-standard **Separation of Concerns (Control Pla
 
 ---
 
-## 🧪 Automated Testing Suite (15 / 15 Passed)
+## 🧪 Automated Testing Suite (61 / 61 Passed)
 
 The repository features comprehensive automated tests running on `pytest` and `pytest-django`:
 
@@ -83,10 +83,13 @@ uv run pytest
 ```
 
 Test coverage includes:
-- **`tests/test_auth.py`** — Registration, automatic key provisioning signal, duplicate email rejection, login/logout sessions, profile updates.
-- **`tests/test_api_keys.py`** — Key token generation, masking rules, creating secondary keys, revocation flows, unauthenticated redirects.
-- **`tests/test_views.py`** — Landing page rendering, documentation tables, showcase tabs (Rivalry, Caps, Player Scout), live query proxy.
+- **`tests/test_auth.py`** — Registration, automatic key provisioning signal, duplicate email rejection (signup & profile update), email-or-username backend, brute-force throttling, `ensure_superuser`, and session logout.
+- **`tests/test_api_keys.py`** — Key token generation, masking rules, tier inheritance, creating secondary keys, revocation flows, unauthenticated redirects.
+- **`tests/test_views.py`** — Landing page rendering, health caching, pricing & grant validation, documentation tables, showcase tabs (Rivalry, Caps, Player Scout), live query proxy.
+- **`tests/test_security.py`** — SSRF route allowlist, path traversal defense, open-redirect checks, internal secret verification, XFF rate limiting, production secret enforcement.
 - **`tests/test_admin.py`** — Admin site registration, preview helpers, bulk revocation/activation actions.
+- **`tests/test_database.py`** — PostgreSQL `DATABASE_URL` parsing configuration.
+- **`tests/test_cross_service_contract.py`** — Cross-service schema alignment, route allowlist coverage, and key format contracts against `IPL_API`.
 
 ---
 

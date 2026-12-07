@@ -95,3 +95,12 @@ class ProfileUpdateForm(forms.ModelForm):
                 }
             ),
         }
+
+    def clean_email(self):
+        email = self.cleaned_data.get("email", "").strip().lower()
+        qs = User.objects.filter(email__iexact=email)
+        if self.instance and self.instance.pk:
+            qs = qs.exclude(pk=self.instance.pk)
+        if qs.exists():
+            raise forms.ValidationError("An account with this email address already exists.")
+        return email

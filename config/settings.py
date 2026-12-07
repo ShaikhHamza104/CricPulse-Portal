@@ -43,10 +43,11 @@ ALLOWED_HOSTS = [h.strip() for h in allowed_hosts_str.split(",") if h.strip()]
 # Number of trusted reverse proxies in front of Django (Render uses 1)
 NUM_PROXIES = int(os.getenv("NUM_PROXIES", "1"))
 
-# CricPulse Backend Engine URL
+# CricPulse Backend Engine URL & Optional Server-to-Server Service API Key
 CRICPULSE_ENGINE_URL = os.getenv(
     "CRICPULSE_ENGINE_URL", "https://cricpulse-engine.onrender.com"
 ).rstrip("/")
+CRICPULSE_ENGINE_API_KEY = os.getenv("CRICPULSE_ENGINE_API_KEY", "").strip()
 
 # Application definition
 INSTALLED_APPS = [
@@ -205,6 +206,13 @@ AUTHENTICATION_BACKENDS = [
 LOGIN_URL = "accounts:login"
 LOGIN_REDIRECT_URL = "portal:dashboard"
 LOGOUT_REDIRECT_URL = "portal:home"
+
+# Browser Session, CSRF & Referrer Hardening
+SESSION_COOKIE_HTTPONLY = True
+SESSION_COOKIE_SAMESITE = "Lax"
+CSRF_COOKIE_HTTPONLY = True
+CSRF_COOKIE_SAMESITE = "Lax"
+SECURE_REFERRER_POLICY = "strict-origin-when-cross-origin"
 
 # Production Security Hardening
 if not DEBUG:

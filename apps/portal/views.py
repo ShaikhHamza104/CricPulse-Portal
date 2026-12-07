@@ -5,14 +5,136 @@ from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.cache import cache
+from django.core.exceptions import ValidationError
+from django.core.validators import validate_email
 from django.db.models import F
 from django.http import HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
-from django.views.decorators.http import require_POST
+from django.views.decorators.cache import never_cache
+from django.views.decorators.http import require_GET, require_POST
+from apps.analytics.views import _get_client_ip
 from .models import APIKey
 
 logger = logging.getLogger(__name__)
+
+TIER_RATE_LIMITS = {
+    "free": 60,
+    "pro": 300,
+    "enterprise": 1200,
+}
+
+
+def _resolve_user_tier_and_limit(user) -> tuple[str, int]:
+    """Determine a developer's effective subscription tier and per-minute rate limit."""
+    if user.is_staff or user.is_superuser:
+        return "enterprise", TIER_RATE_LIMITS["enterprise"]
+    existing_keys = user.api_keys.all()
+    for tier in ("enterprise", "pro"):
+        matched = existing_keys.filter(tier=tier, is_active=True).first()
+        if matched:
+            return tier, max(matched.rate_limit_per_minute, TIER_RATE_LIMITS[tier])
+    return "free", TIER_RATE_LIMITS["free"]
+
+
+def _build_api_snippets(engine_url: str, active_key_str: str) -> dict[str, str]:
+    """Build multi-language quickstart snippets without duplicating template boilerplate."""
+    return {
+        "curl": (
+            f'curl -X GET "{engine_url}/api/v1/analytics/head-to-head?team1=CSK&team2=RCB" \\\n'
+            f'     -H "X-API-Key: {active_key_str}"'
+        ),
+        "python": f"""import httpx
+
+url = "{engine_url}/api/v1/analytics/head-to-head"
+headers = {{"X-API-Key": "{active_key_str}"}}
+params = {{"team1": "CSK", "team2": "RCB"}}
+
+response = httpx.get(url, headers=headers, params=params)
+data = response.json()
+print("Win Percentage:", data)""",
+        "javascript": f"""// ES6+ / Node.js 18+ Fetch API
+const url = "{engine_url}/api/v1/analytics/head-to-head?team1=CSK&team2=RCB";
+
+const response = await fetch(url, {{
+  method: "GET",
+  headers: {{
+    "X-API-Key": "{active_key_str}",
+    "Accept": "application/json"
+  }}
+}});
+
+const data = await response.json();
+console.log("CricPulse Analytics:", data);""",
+        "java": f"""// Modern Java 11+ HttpClient
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+
+public class CricPulseClient {{
+    public static void main(String[] args) throws Exception {{
+        HttpClient client = HttpClient.newHttpClient();
+        HttpRequest request = HttpRequest.newBuilder()
+            .uri(URI.create("{engine_url}/api/v1/analytics/head-to-head?team1=CSK&team2=RCB"))
+            .header("X-API-Key", "{active_key_str}")
+            .header("Accept", "application/json")
+            .GET()
+            .build();
+
+        HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
+        System.out.println("Status: " + response.statusCode());
+        System.out.println("Response: " + response.body());
+    }}
+}}""",
+        "go": f"""// Go Standard Library (net/http)
+package main
+
+import (
+\t"fmt"
+\t"io"
+\t"net/http"
+)
+
+func main() {{
+\turl := "{engine_url}/api/v1/analytics/head-to-head?team1=CSK&team2=RCB"
+\treq, err := http.NewRequest("GET", url, nil)
+\tif err != nil {{
+\t\tpanic(err)
+\t}}
+
+\treq.Header.Set("X-API-Key", "{active_key_str}")
+\treq.Header.Set("Accept", "application/json")
+
+\tclient := &http.Client{{}}
+\tresp, err := client.Do(req)
+\tif err != nil {{
+\t\tpanic(err)
+\t}}
+\tdefer resp.Body.Close()
+
+\tbody, _ := io.ReadAll(resp.Body)
+\tfmt.Printf("Status: %s\\nPayload: %s\\n", resp.Status, string(body))
+}}""",
+        "csharp": f"""// C# .NET 6/7/8 HttpClient
+using System;
+using System.Net.Http;
+using System.Threading.Tasks;
+
+class Program {{
+    static async Task Main(string[] args) {{
+        using var client = new HttpClient();
+        client.DefaultRequestHeaders.Add("X-API-Key", "{active_key_str}");
+
+        string url = "{engine_url}/api/v1/analytics/head-to-head?team1=CSK&team2=RCB";
+        var response = await client.GetAsync(url);
+        string content = await response.Content.ReadAsStringAsync();
+
+        Console.WriteLine($"Status: {{response.StatusCode}}");
+        Console.WriteLine($"Payload: {{content}}");
+    }}
+}}""",
+    }
 
 
 def home_view(request):
@@ -118,6 +240,7 @@ def pricing_view(request):
 MAX_ACTIVE_KEYS_PER_USER = 5
 
 
+@never_cache
 @login_required
 def dashboard_view(request):
     """
@@ -155,99 +278,7 @@ def dashboard_view(request):
     # Pop one-time flashed raw key from session if a key was just generated
     newly_created_key = request.session.pop("newly_created_key", None)
 
-    snippets = {
-        "curl": f'curl -X GET "{engine_url}/api/v1/analytics/head-to-head?team1=CSK&team2=RCB" \\\n     -H "X-API-Key: {active_key_str}"',
-        "python": f"""import httpx
-
-url = "{engine_url}/api/v1/analytics/head-to-head"
-headers = {{"X-API-Key": "{active_key_str}"}}
-params = {{"team1": "CSK", "team2": "RCB"}}
-
-response = httpx.get(url, headers=headers, params=params)
-data = response.json()
-print("Win Percentage:", data)""",
-        "javascript": f"""// ES6+ / Node.js 18+ Fetch API
-const url = "{engine_url}/api/v1/analytics/head-to-head?team1=CSK&team2=RCB";
-
-const response = await fetch(url, {{
-  method: "GET",
-  headers: {{
-    "X-API-Key": "{active_key_str}",
-    "Accept": "application/json"
-  }}
-}});
-
-const data = await response.json();
-console.log("CricPulse Analytics:", data);""",
-        "java": f"""// Modern Java 11+ HttpClient
-import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
-
-public class CricPulseClient {{
-    public static void main(String[] args) throws Exception {{
-        HttpClient client = HttpClient.newHttpClient();
-        HttpRequest request = HttpRequest.newBuilder()
-            .uri(URI.create("{engine_url}/api/v1/analytics/head-to-head?team1=CSK&team2=RCB"))
-            .header("X-API-Key", "{active_key_str}")
-            .header("Accept", "application/json")
-            .GET()
-            .build();
-
-        HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
-        System.out.println("Status: " + response.statusCode());
-        System.out.println("Response: " + response.body());
-    }}
-}}""",
-        "go": f"""// Go Standard Library (net/http)
-package main
-
-import (
-\t"fmt"
-\t"io"
-\t"net/http"
-)
-
-func main() {{
-\turl := "{engine_url}/api/v1/analytics/head-to-head?team1=CSK&team2=RCB"
-\treq, err := http.NewRequest("GET", url, nil)
-\tif err != nil {{
-\t\tpanic(err)
-\t}}
-
-\treq.Header.Set("X-API-Key", "{active_key_str}")
-\treq.Header.Set("Accept", "application/json")
-
-\tclient := &http.Client{{}}
-\tresp, err := client.Do(req)
-\tif err != nil {{
-\t\tpanic(err)
-\t}}
-\tdefer resp.Body.Close()
-
-\tbody, _ := io.ReadAll(resp.Body)
-\tfmt.Printf("Status: %s\\nPayload: %s\\n", resp.Status, string(body))
-}}""",
-        "csharp": f"""// C# .NET 6/7/8 HttpClient
-using System;
-using System.Net.Http;
-using System.Threading.Tasks;
-
-class Program {{
-    static async Task Main(string[] args) {{
-        using var client = new HttpClient();
-        client.DefaultRequestHeaders.Add("X-API-Key", "{active_key_str}");
-
-        string url = "{engine_url}/api/v1/analytics/head-to-head?team1=CSK&team2=RCB";
-        var response = await client.GetAsync(url);
-        string content = await response.Content.ReadAsStringAsync();
-
-        Console.WriteLine($"Status: {{response.StatusCode}}");
-        Console.WriteLine($"Payload: {{content}}");
-    }}
-}}""",
-    }
+    snippets = _build_api_snippets(engine_url, active_key_str)
 
     context = {
         "keys": keys,
@@ -277,12 +308,14 @@ def create_key_view(request):
         )
         return redirect("portal:dashboard")
 
-    name = request.POST.get("name", "").strip() or "Production Key"
+    raw_name = request.POST.get("name", "").replace("\r", " ").replace("\n", " ").replace("\x00", "")
+    name = raw_name.strip() or "Production Key"
+    tier, rate_limit = _resolve_user_tier_and_limit(request.user)
     key_obj = APIKey.objects.create(
         user=request.user,
         name=name[:64],
-        tier="free",
-        rate_limit_per_minute=60,
+        tier=tier,
+        rate_limit_per_minute=rate_limit,
     )
     raw_key = key_obj.key
     if raw_key:
@@ -313,6 +346,53 @@ def revoke_key_view(request, key_id):
     return redirect("portal:dashboard")
 
 
+@require_POST
+def request_grant_view(request):
+    """Handle academic, student, and technical evaluator Pro grant requests with CSRF & throttling."""
+    client_ip = _get_client_ip(request)
+    throttle_key = f"throttle:grant:ip:{client_ip}"
+    attempts = cache.get(throttle_key, 0)
+    if attempts >= 5:
+        return JsonResponse(
+            {"ok": False, "error": "Too many grant requests from this IP. Please try again later."},
+            status=429,
+        )
+
+    name = (request.POST.get("name") or "").strip()
+    email = (request.POST.get("email") or "").strip()
+    role = (request.POST.get("role") or "recruiter").strip()
+
+    if len(name) < 2 or len(name) > 120:
+        return JsonResponse(
+            {"ok": False, "error": "Please enter a valid name (2–120 characters)."},
+            status=400,
+        )
+    try:
+        validate_email(email)
+    except ValidationError:
+        return JsonResponse(
+            {"ok": False, "error": "Please provide a valid email address."},
+            status=400,
+        )
+
+    allowed_roles = {"recruiter", "student", "hackathon", "commercial"}
+    if role not in allowed_roles:
+        role = "recruiter"
+
+    cache.set(throttle_key, attempts + 1, timeout=900)
+    logger.info("Grant request received from role=%s email=%s", role, email)
+    return JsonResponse(
+        {
+            "ok": True,
+            "message": (
+                f"Thank you, {name}! Your grant request ({role}) has been logged. "
+                f"Our team will review and follow up at {email}."
+            ),
+        },
+        status=201,
+    )
+
+
 def docs_view(request):
     """Interactive developer documentation with complete endpoint catalog and schema guides."""
     engine_url = getattr(
@@ -321,99 +401,7 @@ def docs_view(request):
     # Stored keys are hashed (SHA-256) at rest for security; docs quickstarts use standard placeholder.
     active_key_str = "cric_live_YOUR_API_KEY"
 
-    snippets = {
-        "curl": f'curl -X GET "{engine_url}/api/v1/analytics/head-to-head?team1=CSK&team2=RCB" \\\n     -H "X-API-Key: {active_key_str}"',
-        "python": f"""import httpx
-
-url = "{engine_url}/api/v1/analytics/head-to-head"
-headers = {{"X-API-Key": "{active_key_str}"}}
-params = {{"team1": "CSK", "team2": "RCB"}}
-
-response = httpx.get(url, headers=headers, params=params)
-data = response.json()
-print("Win Percentage:", data)""",
-        "javascript": f"""// ES6+ / Node.js 18+ Fetch API
-const url = "{engine_url}/api/v1/analytics/head-to-head?team1=CSK&team2=RCB";
-
-const response = await fetch(url, {{
-  method: "GET",
-  headers: {{
-    "X-API-Key": "{active_key_str}",
-    "Accept": "application/json"
-  }}
-}});
-
-const data = await response.json();
-console.log("CricPulse Analytics:", data);""",
-        "java": f"""// Modern Java 11+ HttpClient
-import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
-
-public class CricPulseClient {{
-    public static void main(String[] args) throws Exception {{
-        HttpClient client = HttpClient.newHttpClient();
-        HttpRequest request = HttpRequest.newBuilder()
-            .uri(URI.create("{engine_url}/api/v1/analytics/head-to-head?team1=CSK&team2=RCB"))
-            .header("X-API-Key", "{active_key_str}")
-            .header("Accept", "application/json")
-            .GET()
-            .build();
-
-        HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
-        System.out.println("Status: " + response.statusCode());
-        System.out.println("Response: " + response.body());
-    }}
-}}""",
-        "go": f"""// Go Standard Library (net/http)
-package main
-
-import (
-\t"fmt"
-\t"io"
-\t"net/http"
-)
-
-func main() {{
-\turl := "{engine_url}/api/v1/analytics/head-to-head?team1=CSK&team2=RCB"
-\treq, err := http.NewRequest("GET", url, nil)
-\tif err != nil {{
-\t\tpanic(err)
-\t}}
-
-\treq.Header.Set("X-API-Key", "{active_key_str}")
-\treq.Header.Set("Accept", "application/json")
-
-\tclient := &http.Client{{}}
-\tresp, err := client.Do(req)
-\tif err != nil {{
-\t\tpanic(err)
-\t}}
-\tdefer resp.Body.Close()
-
-\tbody, _ := io.ReadAll(resp.Body)
-\tfmt.Printf("Status: %s\\nPayload: %s\\n", resp.Status, string(body))
-}}""",
-        "csharp": f"""// C# .NET 6/7/8 HttpClient
-using System;
-using System.Net.Http;
-using System.Threading.Tasks;
-
-class Program {{
-    static async Task Main(string[] args) {{
-        using var client = new HttpClient();
-        client.DefaultRequestHeaders.Add("X-API-Key", "{active_key_str}");
-
-        string url = "{engine_url}/api/v1/analytics/head-to-head?team1=CSK&team2=RCB";
-        var response = await client.GetAsync(url);
-        string content = await response.Content.ReadAsStringAsync();
-
-        Console.WriteLine($"Status: {{response.StatusCode}}");
-        Console.WriteLine($"Payload: {{content}}");
-    }}
-}}""",
-    }
+    snippets = _build_api_snippets(engine_url, active_key_str)
 
     context = {
         "engine_url": engine_url,
@@ -423,6 +411,8 @@ class Program {{
     return render(request, "portal/docs.html", context)
 
 
+@never_cache
+@require_GET
 def verify_key_internal_view(request):
     """
     Internal microservice verification endpoint.
@@ -440,9 +430,9 @@ def verify_key_internal_view(request):
     key_str = (
         request.GET.get("key") or request.headers.get("X-API-Key") or ""
     ).strip()
-    if not key_str:
+    if not key_str or len(key_str) > 128:
         return JsonResponse(
-            {"valid": False, "error": "Missing key parameter."},
+            {"valid": False, "error": "Missing or invalid key parameter."},
             status=400,
         )
 
@@ -556,7 +546,7 @@ def llms_txt_view(request):
     )
     content = f"""# CricPulse IPL Analytics API
 
-> High-performance columnar cricket analytics platform powered by FastAPI and DuckDB across 16+ seasons of IPL history (2008-2024).
+> High-performance columnar cricket analytics platform powered by FastAPI and DuckDB across 19 seasons of IPL history (2008-2026).
 
 ## System Architecture
 - Analytics Engine: {engine_url}
@@ -574,29 +564,34 @@ Every request to analytical routes (/api/v1/*) must include your secret API key:
 `GET /api/v1/analytics/head-to-head?team1=CSK&team2=RCB`
 - Query Params: `team1` (string, required), `team2` (string, required)
 - Supports franchise aliases: CSK, MI, RCB, KKR, SRH, DC, RR, PBKS, GT, LSG
-- Response: `{{ "team1": "...", "team2": "...", "total_matches": 35, "team1_wins": 21, "team2_wins": 14, "win_percentage_team1": 60.0, "win_percentage_team2": 40.0 }}`
+- Response: `{{ "team1": "chennai super kings", "team2": "royal challengers bengaluru", "total_matches": 35, "team1_wins": 21, "team2_wins": 14, "ties_or_no_result": 0, "win_percentage_team1": 60.0, "win_percentage_team2": 40.0 }}`
 
-### 2. Orange Cap (Top Run-Scorers)
+### 2. Toss Impact
+`GET /api/v1/analytics/toss-impact`
+- Returns historical match outcomes split by toss decision (`bat` vs `field`).
+
+### 3. Orange Cap (Top Run-Scorers)
 `GET /api/v1/analytics/orange-cap?season=2024&limit=10`
 - Query Params: `season` (int, optional, e.g. 2024), `limit` (int, default 10)
 - Excludes super overs and wide deliveries from balls faced.
 
-### 3. Purple Cap (Top Wicket-Takers)
+### 4. Purple Cap (Top Wicket-Takers)
 `GET /api/v1/analytics/purple-cap?season=2024&limit=10`
 - Query Params: `season` (int, optional, e.g. 2024), `limit` (int, default 10)
 - Credits only bowler-attributed dismissals; displays overs in official decimal format.
 
-### 4. Stadium Par Score
+### 5. Stadium Par Score
 `GET /api/v1/analytics/venue?venue=Wankhede`
 - Query Params: `venue` (string, required)
 - Calculated strictly on completed innings (>= 19 overs or 10 wickets).
 
-### 5. Player Career Profile & Search
+### 6. Player Career Profile & Search
 `GET /api/v1/players?search=Kohli`
 `GET /api/v1/players/{{player_id}}`
 
-### 6. Matches
-`GET /api/v1/matches?season=2024&limit=20`
+### 7. Matches
+`GET /api/v1/matches?season=2024&team=CSK&venue=Wankhede&city=Mumbai&limit=20`
+`GET /api/v1/matches/{{match_id}}`
 `GET /api/v1/matches/seasons`
 
 ## Code Example (cURL)

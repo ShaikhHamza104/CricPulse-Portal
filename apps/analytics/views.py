@@ -3,12 +3,15 @@ import logging
 import re
 import time
 import urllib.parse
+
 import httpx
 from django.conf import settings
-from django.contrib import messages
 from django.core.cache import cache
 from django.http import JsonResponse
 from django.shortcuts import render
+from django.views.decorators.cache import never_cache
+from django.views.decorators.http import require_GET
+
 from .player_names import humanize_player_name, resolve_player_search_terms
 
 logger = logging.getLogger(__name__)
@@ -44,16 +47,23 @@ def _get_client_ip(request) -> str:
         return "127.0.0.1"
 
 
+def _first_present(mapping: dict, *keys: str, default=None):
+    """Return the first non-None value across candidate keys (preserving falsy 0 / 0.0)."""
+    for key in keys:
+        if key in mapping and mapping[key] is not None:
+            return mapping[key]
+    return default
+
+
 # Strict Route Allowlist Patterns for live_query_proxy (SSRF defense)
 ALLOWED_ROUTE_PATTERNS = [
     re.compile(r"^/health/?$"),
     re.compile(r"^/db-health/?$"),
     re.compile(r"^/api/v1/analytics/head-to-head/?$"),
+    re.compile(r"^/api/v1/analytics/toss-impact/?$"),
     re.compile(r"^/api/v1/analytics/orange-cap/?$"),
     re.compile(r"^/api/v1/analytics/purple-cap/?$"),
     re.compile(r"^/api/v1/analytics/venue/?$"),
-    re.compile(r"^/api/v1/analytics/team-records/?$"),
-    re.compile(r"^/api/v1/analytics/phase/?$"),
     re.compile(r"^/api/v1/players/?$"),
     re.compile(r"^/api/v1/players/[a-zA-Z0-9_\-]+/?$"),
     re.compile(r"^/api/v1/matches/?$"),
@@ -75,14 +85,42 @@ IPL_TEAMS = [
     ("LSG", "Lucknow Super Giants (LSG)"),
 ]
 
-IPL_SEASONS = [str(y) for y in range(2024, 2007, -1)]
+IPL_SEASONS = [str(y) for y in range(2026, 2007, -1)]
 
 
-def get_engine_client(timeout: float = 6.0) -> httpx.Client:
+def _build_engine_auth_headers() -> dict[str, str]:
+    """Build server-to-server authentication headers for Portal SSR showcase calls."""
+    headers: dict[str, str] = {"Accept": "application/json"}
+    engine_api_key = getattr(settings, "CRICPULSE_ENGINE_API_KEY", "")
+    internal_secret = getattr(settings, "INTERNAL_SERVICE_SECRET", "")
+    if engine_api_key:
+        headers["X-API-Key"] = engine_api_key
+    if internal_secret:
+        headers["X-Internal-Secret"] = internal_secret
+    return headers
+
+
+def get_engine_client(timeout: float = 6.0, include_auth: bool = True) -> httpx.Client:
     engine_url = getattr(
         settings, "CRICPULSE_ENGINE_URL", "https://cricpulse-engine.onrender.com"
     )
-    return httpx.Client(base_url=engine_url, timeout=timeout)
+    headers = _build_engine_auth_headers() if include_auth else {"Accept": "application/json"}
+    return httpx.Client(base_url=engine_url, timeout=timeout, headers=headers)
+
+
+def _normalize_rivalry_payload(payload: dict) -> dict:
+    """Normalize HeadToHeadResponse fields cleanly while supporting legacy aliases."""
+    normalized = dict(payload)
+    normalized["win_percentage_team1"] = _first_present(
+        payload, "win_percentage_team1", "team1_win_pct", default=0.0
+    )
+    normalized["win_percentage_team2"] = _first_present(
+        payload, "win_percentage_team2", "team2_win_pct", default=0.0
+    )
+    normalized["ties_or_no_result"] = _first_present(
+        payload, "ties_or_no_result", "no_result", default=0
+    )
+    return normalized
 
 
 def showcase_view(request):
@@ -90,7 +128,9 @@ def showcase_view(request):
     Interactive Cricket Analytics Hub.
     Fetches real aggregate data from CricPulse-Engine backend with graceful fallback.
     """
-    tab = request.GET.get("tab", "rivalry")
+    tab = request.GET.get("tab", "rivalry").strip().lower()
+    if tab not in ("rivalry", "caps", "player"):
+        tab = "rivalry"
     engine_url = getattr(
         settings, "CRICPULSE_ENGINE_URL", "https://cricpulse-engine.onrender.com"
     )
@@ -100,10 +140,18 @@ def showcase_view(request):
     player_data = None
     error_message = None
 
-    team1 = request.GET.get("team1", "CSK").upper()
-    team2 = request.GET.get("team2", "MI").upper()
-    season = request.GET.get("season", "2024")
-    player_query = request.GET.get("player", "").strip()
+    team1 = request.GET.get("team1", "CSK").strip().upper()[:40]
+    team2 = request.GET.get("team2", "MI").strip().upper()[:40]
+    season = request.GET.get("season", "2026").strip()[:4]
+    if season not in IPL_SEASONS:
+        season = "2026"
+    player_query = (
+        request.GET.get("player", "")
+        .replace("\r", " ")
+        .replace("\n", " ")
+        .replace("\x00", "")
+        .strip()[:80]
+    )
 
     try:
         with get_engine_client() as client:
@@ -114,7 +162,7 @@ def showcase_view(request):
                         params={"team1": team1, "team2": team2},
                     )
                     if resp.status_code == 200:
-                        rivalry_data = resp.json()
+                        rivalry_data = _normalize_rivalry_payload(resp.json())
                     elif resp.status_code == 404:
                         error_message = f"No historical matches found between {team1} and {team2}."
                     else:
@@ -123,37 +171,53 @@ def showcase_view(request):
                     error_message = "Please select two different franchises for comparison."
 
             elif tab == "caps":
-                # Fetch Orange Cap leaderboard
                 orange_resp = client.get(
                     "/api/v1/analytics/orange-cap", params={"season": season}
                 )
                 if orange_resp.status_code == 200:
                     raw_orange = orange_resp.json()
-                    orange_list = raw_orange if isinstance(raw_orange, list) else raw_orange.get("items", [])
+                    orange_list = (
+                        raw_orange if isinstance(raw_orange, list) else raw_orange.get("items", [])
+                    )
                     for p in orange_list:
                         if isinstance(p, dict):
-                            raw_pname = p.get("player_name") or p.get("name") or p.get("batsman") or "Unknown"
+                            raw_pname = _first_present(
+                                p, "player_name", "name", "batsman", default="Unknown"
+                            )
                             p["display_name"] = humanize_player_name(raw_pname)
-                            p["display_runs"] = p.get("total_runs") or p.get("runs") or 0
-                            p["display_balls"] = p.get("balls_faced") or p.get("balls") or 0
-                            p["display_sr"] = p.get("strike_rate") or p.get("sr") or "0.0"
+                            p["display_runs"] = _first_present(p, "total_runs", "runs", default=0)
+                            p["display_balls"] = _first_present(p, "balls_faced", "balls", default=0)
+                            p["display_sr"] = _first_present(p, "strike_rate", "sr", default=0.0)
                     caps_data["orange"] = orange_list
+                elif orange_resp.status_code >= 400:
+                    error_message = f"Engine returned status code {orange_resp.status_code}."
 
-                # Fetch Purple Cap leaderboard
                 purple_resp = client.get(
                     "/api/v1/analytics/purple-cap", params={"season": season}
                 )
                 if purple_resp.status_code == 200:
                     raw_purple = purple_resp.json()
-                    purple_list = raw_purple if isinstance(raw_purple, list) else raw_purple.get("items", [])
+                    purple_list = (
+                        raw_purple if isinstance(raw_purple, list) else raw_purple.get("items", [])
+                    )
                     for b in purple_list:
                         if isinstance(b, dict):
-                            raw_bname = b.get("player_name") or b.get("name") or b.get("bowler") or "Unknown"
+                            raw_bname = _first_present(
+                                b, "player_name", "name", "bowler", default="Unknown"
+                            )
                             b["display_name"] = humanize_player_name(raw_bname)
-                            b["display_wickets"] = b.get("wickets") or b.get("total_wickets") or 0
-                            b["display_overs"] = b.get("overs_bowled") if b.get("overs_bowled") is not None else (b.get("overs") or "0.0")
-                            b["display_econ"] = b.get("economy_rate") if b.get("economy_rate") is not None else (b.get("economy") or b.get("econ") or "0.0")
+                            b["display_wickets"] = _first_present(
+                                b, "wickets", "total_wickets", default=0
+                            )
+                            b["display_overs"] = _first_present(
+                                b, "overs_bowled", "overs", default=0.0
+                            )
+                            b["display_econ"] = _first_present(
+                                b, "economy_rate", "economy", "econ", default=0.0
+                            )
                     caps_data["purple"] = purple_list
+                elif purple_resp.status_code >= 400 and not error_message:
+                    error_message = f"Engine returned status code {purple_resp.status_code}."
 
             elif tab == "player" and player_query:
                 candidate_terms = resolve_player_search_terms(player_query)
@@ -172,15 +236,19 @@ def showcase_view(request):
                                 else results
                             )
                             if items and len(items) > 0:
-                                # Prioritize exact match if possible, otherwise choose first
                                 for item in items:
-                                    pname = (item.get("player_name") or item.get("name") or "").lower()
+                                    pname = (
+                                        item.get("player_name") or item.get("name") or ""
+                                    ).lower()
                                     if pname == term.lower():
                                         found_player = item
                                         break
                                 if not found_player:
                                     found_player = items[0]
                                 break
+                        elif search_resp.status_code in (401, 403, 503):
+                            error_message = f"Engine returned status code {search_resp.status_code}."
+                            break
                     except Exception:
                         continue
 
@@ -196,60 +264,48 @@ def showcase_view(request):
                         player_data = found_player
 
                     if isinstance(player_data, dict):
-                        raw_name = (
-                            player_data.get("name")
-                            or player_data.get("player_name")
-                            or player_query
+                        raw_name = _first_present(
+                            player_data, "name", "player_name", default=player_query
                         )
                         batting = player_data.get("batting") or {}
                         bowling = player_data.get("bowling") or {}
 
                         player_data["display_name"] = humanize_player_name(raw_name)
-                        player_data["display_id"] = (
-                            player_data.get("id") or player_data.get("player_id") or "N/A"
+                        player_data["display_id"] = _first_present(
+                            player_data, "id", "player_id", default="N/A"
                         )
-                        player_data["display_runs"] = (
-                            batting.get("total_runs")
-                            or player_data.get("total_runs")
-                            or player_data.get("runs")
-                            or 0
+                        player_data["display_runs"] = _first_present(
+                            batting, "total_runs",
+                            default=_first_present(player_data, "total_runs", "runs", default=0),
                         )
-                        player_data["display_sr"] = (
-                            batting.get("strike_rate")
-                            or player_data.get("strike_rate")
-                            or player_data.get("sr")
-                            or "N/A"
+                        player_data["display_sr"] = _first_present(
+                            batting, "strike_rate",
+                            default=_first_present(player_data, "strike_rate", "sr", default="N/A"),
                         )
-                        player_data["display_wickets"] = (
-                            bowling.get("wickets")
-                            or bowling.get("total_wickets")
-                            or player_data.get("wickets")
-                            or player_data.get("total_wickets")
-                            or 0
+                        player_data["display_wickets"] = _first_present(
+                            bowling, "wickets", "total_wickets",
+                            default=_first_present(player_data, "wickets", "total_wickets", default=0),
                         )
-                        player_data["display_econ"] = (
-                            bowling.get("economy_rate")
-                            or bowling.get("economy")
-                            or bowling.get("econ")
-                            or player_data.get("economy_rate")
-                            or player_data.get("economy")
-                            or player_data.get("econ")
-                            or "N/A"
+                        player_data["display_econ"] = _first_present(
+                            bowling, "economy_rate", "economy", "econ",
+                            default=_first_present(
+                                player_data, "economy_rate", "economy", "econ", default="N/A"
+                            ),
                         )
-                        player_data["display_matches"] = (
-                            batting.get("matches_played")
-                            or player_data.get("matches_played")
-                            or 0
+                        player_data["display_matches"] = _first_present(
+                            batting, "matches_played",
+                            default=_first_present(player_data, "matches_played", default=0),
                         )
-                        player_data["display_average"] = (
-                            batting.get("batting_average")
-                            or player_data.get("batting_average")
-                            or "N/A"
+                        player_data["display_average"] = _first_present(
+                            batting, "batting_average",
+                            default=_first_present(player_data, "batting_average", default="N/A"),
                         )
-                        player_data["display_fours"] = batting.get("fours") or 0
-                        player_data["display_sixes"] = batting.get("sixes") or 0
-                        player_data["display_overs"] = bowling.get("overs_bowled") or 0
-                else:
+                        player_data["display_fours"] = _first_present(batting, "fours", default=0)
+                        player_data["display_sixes"] = _first_present(batting, "sixes", default=0)
+                        player_data["display_overs"] = _first_present(
+                            bowling, "overs_bowled", default=0
+                        )
+                elif not error_message:
                     error_message = f"No cricketer found matching '{player_query}'."
 
     except httpx.ConnectError:
@@ -281,6 +337,8 @@ def showcase_view(request):
     return render(request, "analytics/showcase.html", context)
 
 
+@never_cache
+@require_GET
 def live_query_proxy(request):
     """
     Unbounded JSON proxy workbench for the interactive API playground.
@@ -319,28 +377,31 @@ def live_query_proxy(request):
         separator = "&" if "?" in endpoint else "?"
         endpoint = f"{endpoint}{separator}{urllib.parse.urlencode(extra_params)}"
 
-    # SSRF & Path Traversal Defensive Validation:
-    # Strictly reject protocols, authority redirects, directory traversals, encoded dot-segments (%2e), or userinfo
+    # SSRF, Header-Injection & Path Traversal Defensive Validation
     lower_endpoint = endpoint.lower()
     if (
-        "%2e" in lower_endpoint
+        len(endpoint) > 512
+        or "\x00" in endpoint
+        or "\r" in endpoint
+        or "\n" in endpoint
+        or "\\" in endpoint
+        or "#" in endpoint
+        or "%2e" in lower_endpoint
         or ".." in endpoint
         or ".." in urllib.parse.unquote(endpoint)
         or "://" in endpoint
         or endpoint.startswith("//")
-        or endpoint.startswith("\\\\")
         or "@" in endpoint
     ):
         return JsonResponse(
             {
                 "status_code": 400,
                 "status_text": "Bad Request",
-                "error": "Invalid endpoint target. Encoded dot-segments (%2e), protocols, backslashes, and path traversals are strictly prohibited.",
+                "error": "Invalid endpoint target. Encoded dot-segments (%2e), control characters, protocols, backslashes, and path traversals are strictly prohibited.",
             },
             status=400,
         )
 
-    # Parse with urllib.parse
     parsed = urllib.parse.urlsplit(endpoint)
     if parsed.scheme or parsed.netloc:
         return JsonResponse(
@@ -356,7 +417,6 @@ def live_query_proxy(request):
     if not path.startswith("/"):
         path = f"/{path}"
 
-    # Strict Route Allowlist Matching
     if not any(pattern.match(path) for pattern in ALLOWED_ROUTE_PATTERNS):
         return JsonResponse(
             {
@@ -385,9 +445,16 @@ def live_query_proxy(request):
         settings, "CRICPULSE_ENGINE_URL", "https://cricpulse-engine.onrender.com"
     )
 
-    # Pass along client's X-API-Key header if provided by caller/workbench
-    # (Server no longer stores or injects plaintext keys)
-    api_key = request.headers.get("X-API-Key")
+    api_key = (request.headers.get("X-API-Key") or "").strip()
+    if api_key and (len(api_key) > 128 or "\r" in api_key or "\n" in api_key or "\x00" in api_key):
+        return JsonResponse(
+            {
+                "status_code": 400,
+                "status_text": "Bad Request",
+                "error": "Invalid X-API-Key header format.",
+            },
+            status=400,
+        )
 
     headers = {
         "User-Agent": "CricPulse-Portal-Workbench/1.0",
@@ -414,9 +481,19 @@ def live_query_proxy(request):
                 "x-request-id": request_id,
                 "content-type": resp.headers.get("Content-Type", "application/json"),
                 "content-length": str(len(resp.content)),
-                "x-frame-options": resp.headers.get("X-Frame-Options", "DENY"),
-                "x-content-type-options": resp.headers.get("X-Content-Type-Options", "nosniff"),
             }
+            for header_name in (
+                "X-Frame-Options",
+                "X-Content-Type-Options",
+                "X-RateLimit-Limit",
+                "X-RateLimit-Remaining",
+                "X-RateLimit-Reset",
+                "Retry-After",
+                "Cache-Control",
+            ):
+                val = resp.headers.get(header_name)
+                if val is not None:
+                    captured_headers[header_name.lower()] = val
 
             return JsonResponse(
                 {

@@ -72,7 +72,6 @@ CANONICAL_PLAYER_NAMES: dict[str, str] = {
     "noor ahmad": "Noor Ahmad",
     "rashid khan": "Rashid Khan",
     "ta boult": "Trent Boult",
-    "sandeeep sharma": "Sandeep Sharma",
     "sandeep sharma": "Sandeep Sharma",
     "b kumar": "Bhuvneshwar Kumar",
     "sn thakur": "Shardul Thakur",

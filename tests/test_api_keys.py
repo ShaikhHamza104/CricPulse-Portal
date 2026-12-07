@@ -71,6 +71,23 @@ class TestAPIKeyManagement:
         assert key.is_active is False
         assert key.revoked_at is not None
 
+    def test_create_additional_key_inherits_pro_or_enterprise_tier(self, client):
+        pro_user = User.objects.create_user(
+            username="dev_pro", email="pro@ipl.com", password="Pass123!Pro"
+        )
+        default_key = pro_user.api_keys.first()
+        default_key.tier = "pro"
+        default_key.rate_limit_per_minute = 300
+        default_key.save()
+
+        client.force_login(pro_user)
+        resp = client.post(reverse("portal:create_key"), {"name": "Pro Secondary"}, follow=True)
+        assert resp.status_code == 200
+
+        new_key = pro_user.api_keys.get(name="Pro Secondary")
+        assert new_key.tier == "pro"
+        assert new_key.rate_limit_per_minute == 300
+
     def test_dashboard_requires_login(self, client):
         dashboard_url = reverse("portal:dashboard")
         response = client.get(dashboard_url)

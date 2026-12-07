@@ -1,9 +1,11 @@
+import re
 from django.contrib import messages
 from django.contrib.auth import login, logout
 from django.contrib.auth.decorators import login_required
 from django.core.cache import cache
 from django.shortcuts import redirect, render
 from django.utils.http import url_has_allowed_host_and_scheme
+from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_POST
 from apps.analytics.views import _get_client_ip
 from .forms import LoginForm, ProfileUpdateForm, RegisterForm
@@ -15,6 +17,7 @@ SIGNUP_MAX_ATTEMPTS = 5
 SIGNUP_WINDOW_SECONDS = 900  # 15 minutes
 
 
+@never_cache
 def signup_view(request):
     """Register a new developer account with IP-based anti-abuse throttling."""
     if request.user.is_authenticated:
@@ -52,16 +55,18 @@ def signup_view(request):
     return render(request, "accounts/signup.html", {"form": form})
 
 
+@never_cache
 def login_view(request):
     """Authenticate registered developers with brute-force throttling and open-redirect defenses."""
     if request.user.is_authenticated:
         return redirect("portal:dashboard")
 
     client_ip = _get_client_ip(request)
-    username = request.POST.get("username", "").strip().lower() if request.method == "POST" else ""
+    raw_username = request.POST.get("username", "").strip().lower() if request.method == "POST" else ""
+    safe_username = re.sub(r"[^a-z0-9_.@+-]", "_", raw_username[:64])
 
     ip_throttle_key = f"throttle:login:ip:{client_ip}"
-    user_throttle_key = f"throttle:login:user:{username}" if username else None
+    user_throttle_key = f"throttle:login:user:{safe_username}" if safe_username else None
 
     if request.method == "POST":
         ip_attempts = cache.get(ip_throttle_key, 0)
@@ -116,6 +121,7 @@ def logout_view(request):
     return redirect("portal:home")
 
 
+@never_cache
 @login_required
 def profile_view(request):
     """View and update developer profile details."""

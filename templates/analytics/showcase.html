@@ -11,7 +11,7 @@
       <div class="flex items-center space-x-2 text-xs font-semibold text-emerald-600 uppercase tracking-wider">
         <span>Live Engine Data Explorer</span>
         <span>•</span>
-        <span>1,243 Matches (2008–2024)</span>
+        <span>1,243 Matches (2008–2026)</span>
       </div>
       <h1 class="text-3xl font-extrabold text-slate-900 tracking-tight mt-1">Interactive Cricket Analytics Hub</h1>
       <p class="text-sm text-slate-500 mt-1 max-w-2xl">
@@ -95,7 +95,7 @@
           <div class="text-center space-y-1">
             <span class="text-xs font-bold uppercase tracking-widest text-slate-400">All-Time IPL Rivalry</span>
             <h2 class="text-2xl sm:text-3xl font-extrabold text-slate-900">
-              {{ rivalry_data.team1|default:team1 }} <span class="text-emerald-600">vs</span> {{ rivalry_data.team2|default:team2 }}
+              {{ rivalry_data.team1|default:team1|title }} <span class="text-emerald-600">vs</span> {{ rivalry_data.team2|default:team2|title }}
             </h2>
             <p class="text-xs text-slate-500">Historical aggregate across {{ rivalry_data.total_matches }} matches</p>
           </div>
@@ -104,21 +104,21 @@
           <div class="grid grid-cols-1 sm:grid-cols-3 gap-6 text-center">
             
             <div class="p-6 rounded-xl bg-slate-50 border border-slate-200">
-              <div class="text-xs font-bold text-slate-500 uppercase">{{ rivalry_data.team1|default:team1 }} Wins</div>
+              <div class="text-xs font-bold text-slate-500 uppercase">{{ rivalry_data.team1|default:team1|title }} Wins</div>
               <div class="text-4xl font-extrabold text-emerald-600 mt-2">{{ rivalry_data.team1_wins }}</div>
-              <div class="text-xs font-semibold text-slate-600 mt-1">{{ rivalry_data.team1_win_pct }}% Win Rate</div>
+              <div class="text-xs font-semibold text-slate-600 mt-1">{{ rivalry_data.win_percentage_team1 }}% Win Rate</div>
             </div>
 
             <div class="p-6 rounded-xl bg-slate-50 border border-slate-200">
               <div class="text-xs font-bold text-slate-500 uppercase">Total Clashes</div>
               <div class="text-4xl font-extrabold text-slate-900 mt-2">{{ rivalry_data.total_matches }}</div>
-              <div class="text-xs text-slate-500 mt-1">{{ rivalry_data.no_result|default:"0" }} Tied / No Result</div>
+              <div class="text-xs text-slate-500 mt-1">{{ rivalry_data.ties_or_no_result|default:"0" }} Tied / No Result</div>
             </div>
 
             <div class="p-6 rounded-xl bg-slate-50 border border-slate-200">
-              <div class="text-xs font-bold text-slate-500 uppercase">{{ rivalry_data.team2|default:team2 }} Wins</div>
+              <div class="text-xs font-bold text-slate-500 uppercase">{{ rivalry_data.team2|default:team2|title }} Wins</div>
               <div class="text-4xl font-extrabold text-sky-600 mt-2">{{ rivalry_data.team2_wins }}</div>
-              <div class="text-xs font-semibold text-slate-600 mt-1">{{ rivalry_data.team2_win_pct }}% Win Rate</div>
+              <div class="text-xs font-semibold text-slate-600 mt-1">{{ rivalry_data.win_percentage_team2 }}% Win Rate</div>
             </div>
 
           </div>
@@ -126,12 +126,12 @@
           <!-- Progress Comparison Bar -->
           <div class="space-y-2">
             <div class="flex justify-between text-xs font-bold text-slate-700">
-              <span>{{ rivalry_data.team1|default:team1 }}: {{ rivalry_data.team1_win_pct }}%</span>
-              <span>{{ rivalry_data.team2|default:team2 }}: {{ rivalry_data.team2_win_pct }}%</span>
+              <span>{{ rivalry_data.team1|default:team1|title }}: {{ rivalry_data.win_percentage_team1 }}%</span>
+              <span>{{ rivalry_data.team2|default:team2|title }}: {{ rivalry_data.win_percentage_team2 }}%</span>
             </div>
             <div class="w-full h-3 rounded-full bg-slate-200 overflow-hidden flex">
-              <div class="bg-emerald-500 h-full transition-all" style="width: {{ rivalry_data.team1_win_pct }}%"></div>
-              <div class="bg-sky-500 h-full transition-all" style="width: {{ rivalry_data.team2_win_pct }}%"></div>
+              <div class="bg-emerald-500 h-full transition-all" style="width: {{ rivalry_data.win_percentage_team1 }}%"></div>
+              <div class="bg-sky-500 h-full transition-all" style="width: {{ rivalry_data.win_percentage_team2 }}%"></div>
             </div>
           </div>
 

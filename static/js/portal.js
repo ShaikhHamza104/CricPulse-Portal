@@ -23,34 +23,7 @@ function copyToClipboard(text, buttonElement) {
   });
 }
 
-// 2. Toggle API Key Visibility (Reveal / Mask)
-function toggleKeyVisibility(elementId, fullKey, maskedKey, toggleBtn) {
-  const target = document.getElementById(elementId);
-  if (!target) return;
-
-  if (target.getAttribute("data-masked") === "true") {
-    target.textContent = fullKey;
-    target.setAttribute("data-masked", "false");
-    toggleBtn.innerHTML = `
-      <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13.875 18.825A10.05 10.05 0 0112 19c-4.478 0-8.268-2.943-9.543-7a9.97 9.97 0 011.563-3.029m5.858.908a3 3 0 114.243 4.243M9.878 9.878l4.242 4.242M9.88 9.88l-3.29-3.29m7.532 7.532l3.29 3.29M3 3l18 18"></path>
-      </svg>
-      <span>Hide</span>
-    `;
-  } else {
-    target.textContent = maskedKey;
-    target.setAttribute("data-masked", "true");
-    toggleBtn.innerHTML = `
-      <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"></path>
-        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"></path>
-      </svg>
-      <span>Reveal</span>
-    `;
-  }
-}
-
-// 3. Mobile Navigation Menu Toggle & Auto Dismiss Alerts
+// 2. Mobile Navigation Menu Toggle & Auto Dismiss Alerts
 document.addEventListener("DOMContentLoaded", () => {
   const menuToggle = document.getElementById("mobile-menu-btn");
   const mobileMenu = document.getElementById("mobile-menu");
@@ -69,6 +42,28 @@ document.addEventListener("DOMContentLoaded", () => {
       setTimeout(() => alert.remove(), 400);
     }, 5000);
   });
+
+  // Persist workbench API key only in sessionStorage for the active browser tab
+  const keyInput = document.getElementById("workbench-active-key");
+  if (keyInput) {
+    if (keyInput.value.trim()) {
+      sessionStorage.setItem("cricpulse_workbench_key", keyInput.value.trim());
+    } else {
+      const savedKey = sessionStorage.getItem("cricpulse_workbench_key");
+      if (savedKey) {
+        keyInput.value = savedKey;
+      }
+    }
+    keyInput.addEventListener("input", () => {
+      const val = keyInput.value.trim();
+      if (val) {
+        sessionStorage.setItem("cricpulse_workbench_key", val);
+      } else {
+        sessionStorage.removeItem("cricpulse_workbench_key");
+      }
+      updateLiveCurl();
+    });
+  }
 
   // Initialize Workbench parameter rows if workbench input exists
   const urlInput = document.getElementById("workbench-url-input");
@@ -221,7 +216,7 @@ function updateLiveCurl() {
 
   const base = engineBase ? engineBase.value : "https://cricpulse-engine.onrender.com";
   const endpoint = urlInput.value.trim();
-  const apiKey = keyInput ? keyInput.value : "cric_live_YOUR_KEY";
+  const apiKey = keyInput && keyInput.value.trim() ? keyInput.value.trim() : "cric_live_YOUR_API_KEY";
 
   const curlCommand = `curl -X GET "${base}${endpoint}" \\\n     -H "X-API-Key: ${apiKey}" \\\n     -H "Accept: application/json"`;
   curlBox.textContent = curlCommand;
@@ -277,8 +272,13 @@ async function executeWorkbench(proxyUrl) {
 
   try {
     const fetchUrl = `${proxyUrl}?endpoint=${encodeURIComponent(endpoint)}`;
+    const keyInput = document.getElementById("workbench-active-key");
+    const fetchHeaders = {};
+    if (keyInput && keyInput.value.trim()) {
+      fetchHeaders["X-API-Key"] = keyInput.value.trim();
+    }
     const startTime = performance.now();
-    const res = await fetch(fetchUrl);
+    const res = await fetch(fetchUrl, { headers: fetchHeaders });
     const duration = (performance.now() - startTime).toFixed(1);
     const json = await res.json();
 
@@ -330,7 +330,8 @@ async function executeWorkbench(proxyUrl) {
     }
 
     // Display formatted JSON
-    resultBox.textContent = JSON.stringify(json.data || json, null, 2);
+    const displayPayload = json.data !== undefined ? json.data : json;
+    resultBox.textContent = JSON.stringify(displayPayload, null, 2);
   } catch (err) {
     runBtn.disabled = false;
     runBtn.innerHTML = `<span>Send Request</span>`;
